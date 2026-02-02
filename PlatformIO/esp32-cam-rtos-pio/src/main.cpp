@@ -17,6 +17,8 @@
 
 #include "credentials.h"
 #include "streaming.h"
+#include "driver/ledc.h"
+#include <string.h>
 
 const char *c_ssid = AP_SSID;
 const char *c_pwd = AP_PWD;
@@ -81,7 +83,7 @@ void setup() {
     .frame_size     = FRAME_SIZE,
     .jpeg_quality   = JPEG_QUALITY,
     .fb_count       = 2,
-    .fb_location = CAMERA_FB_IN_DRAM,
+    .fb_location = CAMERA_FB_IN_PSRAM,  // Use PSRAM for frame buffers (required for XGA and higher resolutions)
     .grab_mode = CAMERA_GRAB_LATEST,
     // .sccb_i2c_port = -1
   };
@@ -97,9 +99,54 @@ void setup() {
     ESP.restart();
   }
 
-#if defined (FLIP_VERTICALLY)
+  // Camera orientation transformations
   sensor_t* s = esp_camera_sensor_get();
+  
+  // Enable vertical flip
   s->set_vflip(s, true);
+  Log.trace("setup: Vertical flip enabled\n");
+  
+#if defined (FLIP_VERTICALLY)
+  // Additional vertical flip if build flag is set (redundant but kept for compatibility)
+  s->set_vflip(s, true);
+#endif
+
+#if defined (CAMERA_ROTATE_CW_90)
+  s->set_vflip(s, true);
+  s->set_hmirror(s, true);
+  Log.trace("setup: 90° clockwise rotation enabled (vflip + hmirror)\n");
+#elif defined (CAMERA_LANDSCAPE_MODE)
+  s->set_vflip(s, false);
+  s->set_hmirror(s, false);
+  Log.trace("setup: Landscape mode (no transformations)\n");
+#endif
+
+  // Initialize and turn on the flash LED (GPIO 4) with reduced intensity (60% = 40% reduction)
+#if defined(CAMERA_MODEL_AI_THINKER)
+  // Configure LEDC for PWM control of flash LED
+  ledc_timer_config_t ledc_timer;
+  memset(&ledc_timer, 0, sizeof(ledc_timer));
+  ledc_timer.speed_mode = LEDC_LOW_SPEED_MODE;
+  ledc_timer.timer_num = LEDC_TIMER_1;  // Use timer 1 (timer 0 is used by camera)
+  ledc_timer.duty_resolution = LEDC_TIMER_8_BIT;  // 8-bit resolution (0-255)
+  ledc_timer.freq_hz = 5000;  // 5kHz frequency
+#if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 4
+  ledc_timer.clk_cfg = LEDC_AUTO_CLK;
+#endif
+  ledc_timer_config(&ledc_timer);
+
+  ledc_channel_config_t ledc_channel;
+  memset(&ledc_channel, 0, sizeof(ledc_channel));
+  ledc_channel.gpio_num = 4;
+  ledc_channel.speed_mode = LEDC_LOW_SPEED_MODE;
+  ledc_channel.channel = LEDC_CHANNEL_1;  // Use channel 1 (channel 0 is used by camera)
+  ledc_channel.timer_sel = LEDC_TIMER_1;
+  ledc_channel.intr_type = LEDC_INTR_DISABLE;
+  ledc_channel.duty = 153;  // 60% of 255 (40% reduction from 100%)
+  ledc_channel.hpoint = 0;
+  ledc_channel_config(&ledc_channel);
+  
+  Log.trace("setup: Flash LED turned on at 60%% intensity (40%% reduction)\n");
 #endif
 
   //  Configure and connect to WiFi
